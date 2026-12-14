@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>PumpChipeo Player</title>
+<style>html,body{margin:0;background:#000}#yt{width:320px;height:200px}</style>
+</head>
+<body>
+<div id="yt"></div>
+<script>
+'use strict';
+
+const videoId = new URLSearchParams(location.search).get('v') || '';
+let player = null;
+let ready = false;
+let desired = null;
+let lastSeek = 0;
+let lastReport = 0;
+let endedSent = false;
+
+function send(type, extra) {
+  window.parent.postMessage(Object.assign({ source: 'pumpPlayer', type: type }, extra || {}), '*');
+}
+
+function apply() {
+  if (!ready || !desired) return;
+
+  const now = Date.now();
+  const status = player.getPlayerState();
+  const duration = player.getDuration() || 0;
+  let target = desired.position;
+  if (desired.loop && duration > 0) target = target % duration;
+
+  player.unMute();
+  player.setVolume(Math.round(desired.volume * 100));
+
+  if (desired.playing) {
+    if (!desired.loop && duration > 0 && target >= duration - 0.5) return;
+
+    if (status !== YT.PlayerState.PLAYING && status !== YT.PlayerState.BUFFERING) {
+      player.playVideo();
+    }
+
+    if (Math.abs(player.getCurrentTime() - target) > 3 && now - lastSeek > 4000) {
+      player.seekTo(target, true);
+      lastSeek = now;
+    }
+  } else if (status === YT.PlayerState.PLAYING || status === YT.PlayerState.BUFFERING) {
+    player.pauseVideo();
+    if (desired.position === 0) player.seekTo(0, true);
+  } else if (status === YT.PlayerState.PAUSED && desired.position === 0 && player.getCurrentTime() > 1) {
+    player.seekTo(0, true);
+  }
+}
+
+window.addEventListener('message', function (event) {
+  const data = event.data || {};
+  if (data.source !== 'pump') return;
+
+  desired = {
+    playing: data.playing === true,
+    loop: data.loop === true,
+    volume: Math.max(0, Math.min(1, Number(data.volume) || 0)),
+    position: Math.max(0, Number(data.position) || 0)
+  };
+  if (desired.playing) {
+    if (!ready || player.getPlayerState() !== YT.PlayerState.ENDED) endedSent = false;
+  }
+  apply();
+
+  if (ready && Date.now() - lastReport > 900) {
+    lastReport = Date.now();
+    send('info', {
+      time: player.getCurrentTime() || 0,
+      duration: player.getDuration() || 0,
+      title: (player.getVideoData() || {}).title || ''
+    });
+  }
+});
+
+window.onYouTubeIframeAPIReady = function () {
+  player = new YT.Player('yt', {
+    videoId: videoId,
+    playerVars: { autoplay: 0, controls: 0, playsinline: 1, rel: 0, origin: location.origin },
+    events: {
+      onReady: function () {
+        ready = true;
+        send('ready');
+        apply();
+      },
+      onStateChange: function (event) {
+        if (event.data !== YT.PlayerState.ENDED) return;
+        if (desired && desired.loop) {
+          player.seekTo(0, true);
+          player.playVideo();
+        } else if (!endedSent) {
+          endedSent = true;
+          send('ended');
+        }
+      },
+      onError: function (event) {
+        send('error', { code: event.data });
+      }
+    }
+  });
+};
+</script>
+<script src="https://www.youtube.com/iframe_api"></script>
+</body>
+</html>
